@@ -3,6 +3,7 @@ import io
 import sys
 import json
 import socket
+import struct
 import traceback
 from qgis.core import *
 from qgis.gui import *
@@ -10,6 +11,9 @@ from qgis.PyQt.QtCore import QObject, pyqtSignal, QTimer, Qt, QSize
 from qgis.PyQt.QtWidgets import QAction, QDockWidget, QVBoxLayout, QLabel, QPushButton, QSpinBox, QWidget
 from qgis.PyQt.QtGui import QIcon, QColor
 from qgis.utils import active_plugins
+
+_HEADER_STRUCT = struct.Struct(">I")
+_MAX_FRAME_BYTES = 64 * 1024 * 1024
 
 class QgisMCPServer(QObject):
     """Server class to handle socket connections and execute QGIS commands"""
@@ -90,18 +94,20 @@ class QgisMCPServer(QObject):
                         data = self.client.recv(8192)
                         if data:
                             self.buffer += data
-                            # Try to process complete messages
-                            try:
-                                # Attempt to parse the buffer as JSON
-                                command = json.loads(self.buffer.decode('utf-8'))
-                                # If successful, clear the buffer and process command
-                                self.buffer = b''
+                            # Process all complete length-prefixed (>I) frames in buffer
+                            while len(self.buffer) >= _HEADER_STRUCT.size:
+                                msg_len = _HEADER_STRUCT.unpack(self.buffer[:_HEADER_STRUCT.size])[0]
+                                if msg_len > _MAX_FRAME_BYTES:
+                                    raise ValueError(f"Frame length {msg_len} exceeds max {_MAX_FRAME_BYTES}")
+                                total_len = _HEADER_STRUCT.size + msg_len
+                                if len(self.buffer) < total_len:
+                                    break
+                                payload = self.buffer[_HEADER_STRUCT.size:total_len]
+                                self.buffer = self.buffer[total_len:]
+                                command = json.loads(payload.decode('utf-8'))
                                 response = self.execute_command(command)
-                                response_json = json.dumps(response)
-                                self.client.sendall(response_json.encode('utf-8'))
-                            except json.JSONDecodeError:
-                                # Incomplete data, keep in buffer
-                                pass
+                                response_bytes = json.dumps(response).encode('utf-8')
+                                self.client.sendall(_HEADER_STRUCT.pack(len(response_bytes)) + response_bytes)
                         else:
                             # Connection closed by client
                             QgsMessageLog.logMessage("Client disconnected", "QGIS MCP")
@@ -147,6 +153,7 @@ class QgisMCPServer(QObject):
                 "execute_processing": self.execute_processing,
                 "save_project": self.save_project,
                 "render_map": self.render_map,
+                "render_map_base64": self.render_map,
                 "create_new_project": self.create_new_project,
             }
             
@@ -201,11 +208,12 @@ class QgisMCPServer(QObject):
             if i >= 10:  # Limit to 10 layers
                 break
                 
+            tree_node = project.layerTreeRoot().findLayer(layer.id())
             layer_info = {
                 "id": layer.id(),
                 "name": layer.name(),
                 "type": self._get_layer_type(layer),
-                "visible": layer.isValid() and project.layerTreeRoot().findLayer(layer.id()).isVisible()
+                "visible": layer.isValid() and bool(tree_node and tree_node.isVisible())
             }
             info["layers"].append(layer_info)
         
@@ -324,11 +332,12 @@ class QgisMCPServer(QObject):
         layers = []
         
         for layer_id, layer in project.mapLayers().items():
+            tree_node = project.layerTreeRoot().findLayer(layer_id)
             layer_info = {
                 "id": layer_id,
                 "name": layer.name(),
                 "type": self._get_layer_type(layer),
-                "visible": project.layerTreeRoot().findLayer(layer_id).isVisible()
+                "visible": bool(tree_node and tree_node.isVisible())
             }
             
             # Add type-specific information

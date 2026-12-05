@@ -4,22 +4,28 @@ QGIS MCP Client - Simple client to connect to the QGIS MCP server
 """
 
 import logging
+import os
 from contextlib import asynccontextmanager
 import socket
 import json
+import struct
 from typing import AsyncIterator, Dict, Any
 from mcp.server.fastmcp import FastMCP, Context
 
-logging.basicConfig(level=logging.INFO, 
-                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
 logger = logging.getLogger("QgisMCPServer")
 
+_HEADER_STRUCT = struct.Struct(">I")
+
+
 class QgisMCPServer:
-    def __init__(self, host='localhost', port=9876):
+    def __init__(self, host="localhost", port=9876):
         self.host = host
         self.port = port
         self.socket = None
-    
+
     def connect(self):
         """Connect to the QGIS MCP server"""
         try:
@@ -29,63 +35,70 @@ class QgisMCPServer:
         except Exception as e:
             print(f"Error connecting to server: {str(e)}")
             return False
-    
+
     def disconnect(self):
         """Disconnect from the server"""
         if self.socket:
             self.socket.close()
             self.socket = None
-    
+
     def send_command(self, command_type, params=None):
         """Send a command to the server and get the response"""
         if not self.socket:
             print("Not connected to server")
             return None
-        
+
         # Create command
-        command = {
-            "type": command_type,
-            "params": params or {}
-        }
-        
+        command = {"type": command_type, "params": params or {}}
+
         try:
             # Send the command
-            self.socket.sendall(json.dumps(command).encode('utf-8'))
-            
+            msg_bytes = json.dumps(command).encode("utf-8")
+            header = _HEADER_STRUCT.pack(len(msg_bytes))
+            self.socket.sendall(header + msg_bytes)
+
+            # Receive the header
+            header_data = b""
+            while len(header_data) < 4:
+                chunk = self.socket.recv(4 - len(header_data))
+                if not chunk:
+                    break
+                header_data += chunk
+
+            if len(header_data) < 4:
+                return None
+
+            msg_len = _HEADER_STRUCT.unpack(header_data)[0]
+
             # Receive the response
-            response_data = b''
-            while True:
-                chunk = self.socket.recv(4096)
+            response_data = b""
+            while len(response_data) < msg_len:
+                chunk = self.socket.recv(msg_len - len(response_data))
                 if not chunk:
                     break
                 response_data += chunk
-                
-                # Try to decode as JSON to see if it's complete
-                try:
-                    json.loads(response_data.decode('utf-8'))
-                    break  # Valid JSON, we have the full message
-                except json.JSONDecodeError:
-                    continue  # Keep receiving
-            
+
             # Parse and return the response
-            return json.loads(response_data.decode('utf-8'))
-            
+            return json.loads(response_data.decode("utf-8"))
+
         except Exception as e:
             print(f"Error sending command: {str(e)}")
             return None
 
+
 _qgis_connection = None
+
 
 def get_qgis_connection():
     """Get or create a persistent Qgis connection"""
     global _qgis_connection
-    
+
     # If we have an existing connection, check if it's still valid
     if _qgis_connection is not None:
         # Test if the connection is still alive with a simple ping
         try:
             # Just try to send a small message to check if the socket is still connected
-            _qgis_connection.sock.sendall(b'')
+            _qgis_connection.socket.sendall(b"")
             return _qgis_connection
         except Exception as e:
             # Connection is dead, close it and create a new one
@@ -95,37 +108,46 @@ def get_qgis_connection():
             except Exception:
                 pass
             _qgis_connection = None
-    
+
     # Create a new connection if needed
     if _qgis_connection is None:
-        _qgis_connection = QgisMCPServer(host="localhost", port=9876)
+        try:
+            port = int(os.environ.get("QGIS_MCP_PORT", 9876))
+        except ValueError:
+            port = 9876
+        _qgis_connection = QgisMCPServer(host="localhost", port=port)
         if not _qgis_connection.connect():
             logger.error("Failed to connect to Qgis")
             _qgis_connection = None
-            raise Exception("Could not connect to Qgis. Make sure the Qgis plugin is running.")
+            raise Exception(
+                "Could not connect to Qgis. Make sure the Qgis plugin is running."
+            )
         logger.info("Created new persistent connection to Qgis")
-    
+
     return _qgis_connection
+
 
 @asynccontextmanager
 async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
     """Manage server startup and shutdown lifecycle"""
     # We don't need to create a connection here since we're using the global connection
     # for resources and tools
-    
+
     try:
         # Just log that we're starting up
         logger.info("QgisMCPServer server starting up")
-        
+
         # Try to connect to Qgis on startup to verify it's available
         try:
             # This will initialize the global connection if needed
-            qgis = get_qgis_connection()
+            get_qgis_connection()
             logger.info("Successfully connected to Qgis on startup")
         except Exception as e:
             logger.warning(f"Could not connect to Qgis on startup: {str(e)}")
-            logger.warning("Make sure the Qgis addon is running before using Qgis resources or tools")
-        
+            logger.warning(
+                "Make sure the Qgis addon is running before using Qgis resources or tools"
+            )
+
         # Return an empty context - we're using the global connection
         yield {}
     finally:
@@ -137,11 +159,20 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
             _qgis_connection = None
         logger.info("QgisMCPServer server shut down")
 
+
+try:
+    port_env = int(os.environ.get("QGIS_MCP_PORT", 9876))
+except ValueError:
+    port_env = 9876
+
+mcp_name = f"Qgis_mcp_{port_env}"
+
 mcp = FastMCP(
-    "Qgis_mcp",
-    description="Qgis integration through the Model Context Protocol",
-    lifespan=server_lifespan
+    mcp_name,
+    instructions=f"Qgis integration through the Model Context Protocol (Port {port_env})",
+    lifespan=server_lifespan,
 )
+
 
 @mcp.tool()
 def ping(ctx: Context) -> str:
@@ -150,12 +181,14 @@ def ping(ctx: Context) -> str:
     result = qgis.send_command("ping")
     return json.dumps(result, indent=2)
 
+
 @mcp.tool()
 def get_qgis_info(ctx: Context) -> str:
     """Get QGIS information"""
     qgis = get_qgis_connection()
     result = qgis.send_command("get_qgis_info")
     return json.dumps(result, indent=2)
+
 
 @mcp.tool()
 def load_project(ctx: Context, path: str) -> str:
@@ -164,12 +197,14 @@ def load_project(ctx: Context, path: str) -> str:
     result = qgis.send_command("load_project", {"path": path})
     return json.dumps(result, indent=2)
 
+
 @mcp.tool()
 def create_new_project(ctx: Context, path: str) -> str:
     """Create a new project a save it"""
     qgis = get_qgis_connection()
     result = qgis.send_command("create_new_project", {"path": path})
     return json.dumps(result, indent=2)
+
 
 @mcp.tool()
 def get_project_info(ctx: Context) -> str:
@@ -178,8 +213,11 @@ def get_project_info(ctx: Context) -> str:
     result = qgis.send_command("get_project_info")
     return json.dumps(result, indent=2)
 
+
 @mcp.tool()
-def add_vector_layer(ctx: Context, path: str, provider: str = "ogr", name: str = None) -> str:
+def add_vector_layer(
+    ctx: Context, path: str, provider: str = "ogr", name: str = None
+) -> str:
     """Add a vector layer to the project."""
     qgis = get_qgis_connection()
     params = {"path": path, "provider": provider}
@@ -188,8 +226,11 @@ def add_vector_layer(ctx: Context, path: str, provider: str = "ogr", name: str =
     result = qgis.send_command("add_vector_layer", params)
     return json.dumps(result, indent=2)
 
+
 @mcp.tool()
-def add_raster_layer(ctx: Context, path: str, provider: str = "gdal", name: str = None) -> str:
+def add_raster_layer(
+    ctx: Context, path: str, provider: str = "gdal", name: str = None
+) -> str:
     """Add a raster layer to the project."""
     qgis = get_qgis_connection()
     params = {"path": path, "provider": provider}
@@ -198,12 +239,14 @@ def add_raster_layer(ctx: Context, path: str, provider: str = "gdal", name: str 
     result = qgis.send_command("add_raster_layer", params)
     return json.dumps(result, indent=2)
 
+
 @mcp.tool()
 def get_layers(ctx: Context) -> str:
     """Retrieve all layers in the current project."""
     qgis = get_qgis_connection()
     result = qgis.send_command("get_layers")
     return json.dumps(result, indent=2)
+
 
 @mcp.tool()
 def remove_layer(ctx: Context, layer_id: str) -> str:
@@ -212,6 +255,7 @@ def remove_layer(ctx: Context, layer_id: str) -> str:
     result = qgis.send_command("remove_layer", {"layer_id": layer_id})
     return json.dumps(result, indent=2)
 
+
 @mcp.tool()
 def zoom_to_layer(ctx: Context, layer_id: str) -> str:
     """Zoom to the extent of a specified layer."""
@@ -219,18 +263,24 @@ def zoom_to_layer(ctx: Context, layer_id: str) -> str:
     result = qgis.send_command("zoom_to_layer", {"layer_id": layer_id})
     return json.dumps(result, indent=2)
 
+
 @mcp.tool()
 def get_layer_features(ctx: Context, layer_id: str, limit: int = 10) -> str:
     """Retrieve features from a vector layer with an optional limit."""
     qgis = get_qgis_connection()
-    result = qgis.send_command("get_layer_features", {"layer_id": layer_id, "limit": limit})
+    result = qgis.send_command(
+        "get_layer_features", {"layer_id": layer_id, "limit": limit}
+    )
     return json.dumps(result, indent=2)
+
 
 @mcp.tool()
 def execute_processing(ctx: Context, algorithm: str, parameters: dict) -> str:
     """Execute a processing algorithm with the given parameters."""
     qgis = get_qgis_connection()
-    result = qgis.send_command("execute_processing", {"algorithm": algorithm, "parameters": parameters})
+    result = qgis.send_command(
+        "execute_processing", {"algorithm": algorithm, "parameters": parameters}
+    )
     return json.dumps(result, indent=2)
 
 
@@ -249,7 +299,16 @@ def save_project(ctx: Context, path: str = None) -> str:
 def render_map(ctx: Context, path: str, width: int = 800, height: int = 600) -> str:
     """Render the current map view to an image file with the specified dimensions."""
     qgis = get_qgis_connection()
-    result = qgis.send_command("render_map", {"path": path, "width": width, "height": height})
+    result = qgis.send_command(
+        "render_map_base64", {"path": path, "width": width, "height": height}
+    )
+    # Drop the base64 payload — the image is saved to `path`; returning megabytes
+    # of base64 would flood the calling agent's context.
+    if isinstance(result, dict):
+        inner = result.get("result")
+        if isinstance(inner, dict) and "base64_data" in inner:
+            inner.pop("base64_data")
+            inner["path"] = path
     return json.dumps(result, indent=2)
 
 
@@ -261,10 +320,10 @@ def execute_code(ctx: Context, code: str) -> str:
     return json.dumps(result, indent=2)
 
 
-
 def main():
     """Run the MCP server"""
     mcp.run()
+
 
 if __name__ == "__main__":
     main()

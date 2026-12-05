@@ -10,3 +10,10 @@ wheels/
 # Virtual environments
 .venv
 data/
+
+# Agent Coordination
+AGENTS.md
+
+# Security
+*self-pwn*
+.self-pwn*

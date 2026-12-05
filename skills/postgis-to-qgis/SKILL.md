@@ -52,17 +52,17 @@ dbname='DATABASE' host='HOST' port='PORT' user='USER' password='PASSWORD' table=
 
 Basic table:
 ```
-dbname='gis' host='127.0.0.1' port='5433' user='docker' password='<password>' table="public"."parcels" (geom)
+dbname='gis' host='127.0.0.1' port='5433' user='docker' password='${POSTGRES_PASSWORD}' table="public"."parcels" (geom)
 ```
 
 With SQL filter:
 ```
-dbname='gis' host='127.0.0.1' port='5433' user='docker' password='<password>' table="public"."parcels" (geom) sql=status='active'
+dbname='gis' host='127.0.0.1' port='5433' user='docker' password='${POSTGRES_PASSWORD}' table="public"."parcels" (geom) sql=status='active'
 ```
 
 Specific primary key:
 ```
-dbname='gis' host='127.0.0.1' port='5433' user='docker' password='<password>' key='id' table="public"."parcels" (geom)
+dbname='gis' host='127.0.0.1' port='5433' user='docker' password='${POSTGRES_PASSWORD}' key='id' table="public"."parcels" (geom)
 ```
 
 ## Step 3: Load Layer in QGIS
@@ -71,7 +71,7 @@ Use the QGIS MCP `add_vector_layer` tool:
 
 ```python
 add_vector_layer(
-    path="dbname='gis' host='127.0.0.1' port='5433' user='docker' password='<password>' table=\"public\".\"my_table\" (geom)",
+    path="dbname='gis' host='127.0.0.1' port='5433' user='docker' password='${POSTGRES_PASSWORD}' table=\"public\".\"my_table\" (geom)",
     provider="postgres",
     name="My PostGIS Layer"
 )
@@ -87,7 +87,7 @@ add_vector_layer(
 | `host` | Server hostname | `'127.0.0.1'` |
 | `port` | Server port | `'5433'` |
 | `user` | Username | `'docker'` |
-| `password` | Password | `'<password>'` |
+| `password` | Password | `'${POSTGRES_PASSWORD}'` |
 | `table` | Schema and table | `"public"."parcels"` |
 | `(geom)` | Geometry column | `(geom)`, `(the_geom)`, `(wkb_geometry)` |
 | `key` | Primary key column | `'id'` |
@@ -105,7 +105,7 @@ User: "Load the parcels table from PostGIS into QGIS"
 2. Get: schema=public, geom_column=geom, srid=4326
 
 3. Build URI:
-   dbname='gis' host='127.0.0.1' port='5433' user='docker' password='<password>' table="public"."parcels" (geom)
+   dbname='gis' host='127.0.0.1' port='5433' user='docker' password='${POSTGRES_PASSWORD}' table="public"."parcels" (geom)
 
 4. Call QGIS MCP:
    add_vector_layer(path=<uri>, provider="postgres", name="Parcels")
